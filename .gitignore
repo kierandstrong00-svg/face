@@ -1,0 +1,13 @@
+# Dependencies
+node_modules/
+
+# Capacitor generates this from @capacitor/android in CI (`npx cap add android`);
+# the native customisations live in android-patches/ and are re-applied each build.
+android/
+
+# Local dev / OS noise
+.DS_Store
+*.log
+.env
+.idea/
+.vscode/

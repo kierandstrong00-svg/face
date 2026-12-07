@@ -1,0 +1,978 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
+  <meta name="theme-color" content="#09090b" />
+  <meta name="description" content="StreamMask — on-device AI face mask with a 1.5 second anti-leak frame buffer." />
+  <title>StreamMask</title>
+  <link rel="manifest" href="manifest.json" />
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #09090b;
+      --panel: #18181b;
+      --line: #27272a;
+      --line-strong: #3f3f46;
+      --text: #f4f4f5;
+      --muted: #a1a1aa;
+      --accent: #2563eb;
+      --accent-line: #3b82f6;
+      --danger: #dc2626;
+      --danger-line: #ef4444;
+      --safe: #4ade80;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+    html, body { height: 100%; }
+    body {
+      background: var(--bg);
+      color: var(--text);
+      height: 100dvh;
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+      -webkit-tap-highlight-color: transparent;
+      user-select: none;
+    }
+
+    #stage { position: relative; flex: 1; display: flex; align-items: center; justify-content: center; background: #000; overflow: hidden; }
+    #outCanvas { width: 100%; height: 100%; object-fit: cover; display: block; }
+
+    /* The camera element stays "rendered" (1px, near-transparent) instead of display:none:
+       some Android WebViews throttle/park frame delivery for fully hidden video elements,
+       which stalls MediaPipe. */
+    #rawCam {
+      position: absolute;
+      top: 0; left: 0;
+      width: 1px; height: 1px;
+      opacity: 0.01;
+      pointer-events: none;
+    }
+
+    #hud {
+      position: absolute; top: 0; left: 0; right: 0;
+      padding: calc(12px + env(safe-area-inset-top)) 12px 12px;
+      display: flex; justify-content: space-between; align-items: flex-start;
+      pointer-events: none; z-index: 10;
+    }
+    .badge {
+      background: rgba(9, 9, 11, 0.82);
+      border: 1px solid var(--line);
+      color: var(--muted);
+      padding: 6px 10px;
+      border-radius: 8px;
+      font-size: 11px;
+      font-weight: 700;
+      letter-spacing: 0.04em;
+      backdrop-filter: blur(6px);
+    }
+    .badge.safe { color: var(--safe); border-color: #166534; }
+    .badge.shield { color: #f87171; border-color: #991b1b; }
+
+    #banner {
+      position: absolute; left: 12px; right: 12px; bottom: 12px;
+      background: rgba(24, 24, 27, 0.96);
+      border: 1px solid var(--line-strong);
+      color: var(--text);
+      border-radius: 12px;
+      padding: 12px 14px;
+      font-size: 13px;
+      line-height: 1.45;
+      z-index: 30;
+      box-shadow: 0 10px 30px rgba(0, 0, 0, 0.5);
+    }
+    #banner[hidden] { display: none; }
+    #banner.error { border-color: #7f1d1d; background: rgba(69, 10, 10, 0.97); }
+
+    #controls {
+      background: var(--panel);
+      border-top: 1px solid var(--line);
+      padding: 12px 12px calc(12px + env(safe-area-inset-bottom));
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 8px;
+      z-index: 20;
+    }
+    button, label.btn {
+      background: #27272a;
+      color: var(--text);
+      border: 1px solid var(--line-strong);
+      border-radius: 10px;
+      padding: 11px 8px;
+      font-size: 12px;
+      font-weight: 600;
+      text-align: center;
+      cursor: pointer;
+      transition: transform 0.08s ease, background 0.15s ease;
+      -webkit-appearance: none;
+      appearance: none;
+    }
+    button:active, label.btn:active { transform: scale(0.97); }
+    button:disabled { opacity: 0.5; }
+    button.primary { background: var(--accent); border-color: var(--accent-line); }
+    button.primary.stop { background: #3f3f46; border-color: #52525b; }
+    button.danger { background: var(--danger); border-color: var(--danger-line); grid-column: span 3; font-size: 14px; padding: 13px; letter-spacing: 0.02em; }
+    button.danger.on { background: #7f1d1d; border-color: #b91c1c; }
+    input[type="file"] { display: none; }
+
+    /* Hide chrome while running inside the Android PiP window */
+    body.pip-active #controls { display: none !important; }
+    body.pip-active #hud { padding-top: 6px; }
+    body.pip-active .badge { font-size: 10px; padding: 4px 7px; }
+  </style>
+</head>
+<body>
+  <div id="stage">
+    <video id="rawCam" autoplay playsinline muted></video>
+    <canvas id="outCanvas" width="720" height="1280"></canvas>
+    <div id="hud">
+      <span id="statusBadge" class="badge">IDLE</span>
+      <span id="fpsBadge" class="badge">0 FPS</span>
+    </div>
+    <div id="banner" hidden></div>
+  </div>
+
+  <div id="controls">
+    <button id="btnStart" class="primary">Start Cam</button>
+    <button id="btnMode">Mode: Avatar</button>
+    <button id="btnChroma">BG: Dark</button>
+    <label class="btn">
+      Upload PNG
+      <input type="file" id="avatarUpload" accept="image/png,image/webp,image/jpeg" />
+    </label>
+    <button id="btnPip">PiP Overlay</button>
+    <button id="btnBlur">Blur: Off</button>
+    <button id="btnPanic" class="danger">PANIC SHIELD (INSTANT CUT)</button>
+  </div>
+
+  <script type="module">
+    import { FaceLandmarker, FilesetResolver } from "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/vision_bundle.mjs";
+
+    /* ------------------------------------------------------------------ *
+     * Config
+     * ------------------------------------------------------------------ */
+    const W = 720;
+    const H = 1280;
+    const DELAY_MS = 1500;              // anti-leak buffer depth (1.5 s)
+    const FACE_LOST_GRACE_MS = 400;     // tolerate brief detection dropouts
+    // Cap the pipeline at 30 fps: a 60 fps camera would otherwise double both
+    // the buffer memory and the MediaPipe workload for no visual gain.
+    const MIN_FRAME_INTERVAL_MS = 30;
+    const AVATAR_EYE_DIST = 135;        // px between eye centres at scale 1
+    const MODEL_URL = "https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task";
+    const WASM_URL = "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm";
+
+    /* ------------------------------------------------------------------ *
+     * Element handles
+     * ------------------------------------------------------------------ */
+    const $ = (id) => document.getElementById(id);
+    const video = $("rawCam");
+    const outCanvas = $("outCanvas");
+    const outCtx = outCanvas.getContext("2d", { alpha: false });
+    const statusBadge = $("statusBadge");
+    const fpsBadge = $("fpsBadge");
+    const banner = $("banner");
+    const btnStart = $("btnStart");
+    const btnMode = $("btnMode");
+    const btnChroma = $("btnChroma");
+    const btnBlur = $("btnBlur");
+    const btnPanic = $("btnPanic");
+    const btnPip = $("btnPip");
+
+    // Offscreen composite target. Every frame is drawn here, then encoded into
+    // the delay buffer, so the screen only ever sees delayed content.
+    const comp = document.createElement("canvas");
+    comp.width = W;
+    comp.height = H;
+    const compCtx = comp.getContext("2d", { alpha: false });
+
+    /* ------------------------------------------------------------------ *
+     * Runtime state
+     * ------------------------------------------------------------------ */
+    const state = {
+      running: false,
+      starting: false,
+      panic: false,
+      mode: "avatar",      // "avatar" | "mask"
+      chroma: false,
+      blur: false,
+      customImg: null,
+      landmarker: null,
+      delegate: "GPU",
+      stream: null,
+    };
+
+    const Capacitor = window.Capacitor;
+    const isNative = !!(Capacitor && typeof Capacitor.isNativePlatform === "function" && Capacitor.isNativePlatform());
+    const Pip = Capacitor?.Plugins?.PipPlugin ?? null;
+
+    let sdkInt = 0;
+
+    /* ------------------------------------------------------------------ *
+     * Delay buffer
+     *
+     * Holding 1.5 s of 720x1280 frames costs ~3.7 MB each, i.e. ~166 MB for
+     * 45 frames, which will get a mid-range phone killed. We therefore keep
+     * the frames as GPU-backed ImageBitmaps and downscale the buffer (only
+     * the buffer, not the live composite) on devices with less memory.
+     * ------------------------------------------------------------------ */
+    const memoryGb = navigator.deviceMemory || 4;
+    const bufferScale = memoryGb >= 8 ? 1 : memoryGb >= 4 ? 0.7 : 0.5;
+    const bufW = Math.round(W * bufferScale);
+    const bufH = Math.round(H * bufferScale);
+    const buffer = [];           // [{ bitmap, at }] oldest first
+    let resizeSupported = true;
+
+    // Fallback downscaler for WebViews without createImageBitmap() resize options.
+    const scratch = document.createElement("canvas");
+    scratch.width = bufW;
+    scratch.height = bufH;
+    const scratchCtx = scratch.getContext("2d", { alpha: false });
+
+    async function pushFrame(at) {
+      let bitmap = null;
+      if (resizeSupported) {
+        try {
+          bitmap = await createImageBitmap(comp, {
+            resizeWidth: bufW,
+            resizeHeight: bufH,
+            resizeQuality: "low",
+          });
+        } catch {
+          resizeSupported = false;
+        }
+      }
+      if (!bitmap) {
+        // Never keep full-resolution frames in the buffer on a low-memory device.
+        scratchCtx.drawImage(comp, 0, 0, bufW, bufH);
+        bitmap = await createImageBitmap(scratch);
+      }
+      buffer.push({ bitmap, at });
+    }
+
+    /**
+     * Drops everything that has been sitting in the buffer for DELAY_MS.
+     * `draw` false just frees the memory (used while the panic shield is up,
+     * which must not accumulate frames).
+     */
+    function drain(now, draw) {
+      let newest = null;
+      while (buffer.length && now - buffer[0].at >= DELAY_MS) {
+        if (newest) newest.bitmap.close?.();
+        newest = buffer.shift();
+      }
+      if (!newest) return false;
+      if (draw) outCtx.drawImage(newest.bitmap, 0, 0, W, H);
+      newest.bitmap.close?.();
+      return true;
+    }
+
+    /** Show the oldest frame that has now been delayed by DELAY_MS. */
+    function present(now) {
+      return drain(now, true);
+    }
+
+    function purgeBuffer() {
+      for (const frame of buffer) frame.bitmap.close?.();
+      buffer.length = 0;
+    }
+
+    function bufferProgress(now) {
+      if (!buffer.length) return 0;
+      return Math.min(1, (now - buffer[0].at) / DELAY_MS);
+    }
+
+    /* ------------------------------------------------------------------ *
+     * Drawing helpers
+     * ------------------------------------------------------------------ */
+    function roundRect(ctx, x, y, w, h, r) {
+      if (typeof ctx.roundRect === "function") {
+        ctx.beginPath();
+        ctx.roundRect(x, y, w, h, r);
+        return;
+      }
+      const rad = Math.min(r, w / 2, h / 2);
+      ctx.beginPath();
+      ctx.moveTo(x + rad, y);
+      ctx.arcTo(x + w, y, x + w, y + h, rad);
+      ctx.arcTo(x + w, y + h, x, y + h, rad);
+      ctx.arcTo(x, y + h, x, y, rad);
+      ctx.arcTo(x, y, x + w, y, rad);
+      ctx.closePath();
+    }
+
+    /** Flat privacy wipe. Respects the chroma-key background option. */
+    function drawWipe(ctx, title, sub) {
+      ctx.save();
+      ctx.fillStyle = state.chroma ? "#00ff00" : "#09090b";
+      ctx.fillRect(0, 0, W, H);
+      if (!state.chroma) {
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.fillStyle = "#ef4444";
+        ctx.font = "700 38px system-ui, -apple-system, sans-serif";
+        ctx.fillText(title, W / 2, H / 2 - 16, W - 96);
+        if (sub) {
+          ctx.fillStyle = "#71717a";
+          ctx.font = "400 23px system-ui, -apple-system, sans-serif";
+          ctx.fillText(sub, W / 2, H / 2 + 34, W - 96);
+        }
+      }
+      ctx.restore();
+    }
+
+    /** Cover-fit the camera frame into the 720x1280 output, mirrored. */
+    function drawVideoCover(ctx, zoom = 1) {
+      const vw = video.videoWidth || W;
+      const vh = video.videoHeight || H;
+      const scale = Math.max(W / vw, H / vh) * zoom;
+      const dw = vw * scale;
+      const dh = vh * scale;
+      ctx.drawImage(video, (W - dw) / 2, (H - dh) / 2, dw, dh);
+    }
+
+    /* ------------------------------------------------------------------ *
+     * Face tracking (smoothed) and avatar rendering
+     * ------------------------------------------------------------------ */
+    const track = {
+      cx: W / 2,
+      cy: H * 0.42,
+      scale: 1,
+      roll: 0,
+      jaw: 0,
+      blinkL: 0,
+      blinkR: 0,
+      lastSeen: 0,
+      valid: false,
+    };
+
+    const lerp = (a, b, t) => a + (b - a) * t;
+    const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
+
+    function updateTrack(lm, blends, now, dt) {
+      const mx = (i) => (1 - lm[i].x) * W;   // mirrored to match the preview
+      const my = (i) => lm[i].y * H;
+
+      // 33 = outer right eye, 263 = outer left eye (in image space)
+      const ax = mx(33), ay = my(33);
+      const bx = mx(263), by = my(263);
+      const eyeDist = Math.hypot(ax - bx, ay - by);
+      if (eyeDist < 4) return;
+
+      const roll = Math.atan2(ay - by, ax - bx);
+      const scale = clamp(eyeDist / AVATAR_EYE_DIST, 0.45, 2.4);
+      const cx = (ax + bx) / 2;
+      // Avatar eye line sits 50 px above its origin at scale 1.
+      const cy = (ay + by) / 2 + 50 * scale;
+
+      // Time-based smoothing (~80 ms time constant) keeps the mask glued to
+      // the head even when landmarks jitter frame to frame.
+      const k = 1 - Math.exp(-dt / 80);
+      track.cx = track.valid ? lerp(track.cx, cx, k) : cx;
+      track.cy = track.valid ? lerp(track.cy, cy, k) : cy;
+      track.scale = track.valid ? lerp(track.scale, scale, k) : scale;
+      // Roll is an angle: interpolate the shortest way round.
+      let dRoll = roll - track.roll;
+      while (dRoll > Math.PI) dRoll -= Math.PI * 2;
+      while (dRoll < -Math.PI) dRoll += Math.PI * 2;
+      track.roll = track.valid ? track.roll + dRoll * k : roll;
+
+      const get = (name) => blends.find((c) => c.categoryName === name)?.score || 0;
+      const attack = 1 - Math.exp(-dt / 45);
+      track.jaw = lerp(track.jaw, get("jawOpen"), attack);
+      track.blinkL = lerp(track.blinkL, get("eyeBlinkLeft"), attack);
+      track.blinkR = lerp(track.blinkR, get("eyeBlinkRight"), attack);
+
+      track.lastSeen = now;
+      track.valid = true;
+    }
+
+    function drawAvatar(ctx) {
+      const { cx, cy, scale, roll, jaw, blinkL, blinkR } = track;
+      ctx.save();
+      ctx.translate(cx, cy);
+      ctx.rotate(roll);
+      ctx.scale(scale, scale);
+
+      if (state.customImg) {
+        const bounce = jaw * 22;
+        ctx.drawImage(state.customImg, -220, -220 - bounce, 440, 440);
+      } else {
+        // Head shell
+        ctx.shadowColor = "rgba(56, 189, 248, 0.55)";
+        ctx.shadowBlur = 28;
+        ctx.fillStyle = "#111827";
+        ctx.strokeStyle = "#38bdf8";
+        ctx.lineWidth = 9;
+        roundRect(ctx, -170, -210, 340, 420, 92);
+        ctx.fill();
+        ctx.stroke();
+        ctx.shadowBlur = 0;
+
+        // Visor band
+        ctx.fillStyle = "#0b1220";
+        ctx.strokeStyle = "rgba(56, 189, 248, 0.35)";
+        ctx.lineWidth = 4;
+        roundRect(ctx, -138, -92, 276, 84, 40);
+        ctx.fill();
+        ctx.stroke();
+
+        // Eyes (blink shut -> thin line)
+        ctx.fillStyle = "#38bdf8";
+        const eyeW = 74;
+        const eyeH = Math.max(4, 40 * (1 - blinkL));
+        const eyeH2 = Math.max(4, 40 * (1 - blinkR));
+        roundRect(ctx, -104, -50 - eyeH / 2, eyeW, eyeH, Math.min(18, eyeH / 2));
+        ctx.fill();
+        roundRect(ctx, 30, -50 - eyeH2 / 2, eyeW, eyeH2, Math.min(18, eyeH2 / 2));
+        ctx.fill();
+
+        // Reactive mouth
+        const mouthH = 12 + jaw * 78;
+        ctx.fillStyle = "#f43f5e";
+        roundRect(ctx, -66, 88 - mouthH / 2, 132, mouthH, Math.min(20, mouthH / 2));
+        ctx.fill();
+
+        // Side vents
+        ctx.fillStyle = "rgba(56, 189, 248, 0.25)";
+        roundRect(ctx, -196, 10, 18, 76, 9);
+        ctx.fill();
+        roundRect(ctx, 178, 10, 18, 76, 9);
+        ctx.fill();
+      }
+      ctx.restore();
+    }
+
+    /** Compose the masked/avatar frame that goes into the delay buffer. */
+    function renderComposite() {
+      compCtx.save();
+
+      if (state.mode === "mask") {
+        compCtx.save();
+        compCtx.translate(W, 0);
+        compCtx.scale(-1, 1);           // mirror the front camera
+        if (state.blur) {
+          compCtx.filter = "blur(18px)";
+          drawVideoCover(compCtx, 1.08);  // slight zoom hides blur edges
+          compCtx.filter = "none";
+        } else {
+          drawVideoCover(compCtx, 1);
+        }
+        compCtx.restore();
+      } else {
+        compCtx.fillStyle = state.chroma ? "#00ff00" : "#0f172a";
+        compCtx.fillRect(0, 0, W, H);
+        if (!state.chroma) {
+          compCtx.fillStyle = "rgba(56, 189, 248, 0.07)";
+          compCtx.beginPath();
+          compCtx.arc(W / 2, H * 0.44, 300, 0, Math.PI * 2);
+          compCtx.fill();
+        }
+      }
+
+      drawAvatar(compCtx);
+
+      // Transparency watermark (kept inside the buffer, so it cannot lag behind)
+      compCtx.fillStyle = "rgba(255, 255, 255, 0.6)";
+      compCtx.font = "700 20px system-ui, -apple-system, sans-serif";
+      compCtx.textAlign = "right";
+      compCtx.textBaseline = "alphabetic";
+      compCtx.fillText("AI AVATAR", W - 24, H - 26);
+
+      compCtx.restore();
+    }
+
+    /* ------------------------------------------------------------------ *
+     * MediaPipe
+     * ------------------------------------------------------------------ */
+    async function initLandmarker() {
+      if (state.landmarker) return state.landmarker;
+      const vision = await FilesetResolver.forVisionTasks(WASM_URL);
+
+      const create = (delegate) =>
+        FaceLandmarker.createFromOptions(vision, {
+          baseOptions: { modelAssetPath: MODEL_URL, delegate },
+          outputFaceBlendshapes: true,
+          runningMode: "VIDEO",
+          numFaces: 1,
+          minFaceDetectionConfidence: 0.5,
+          minFacePresenceConfidence: 0.5,
+          minTrackingConfidence: 0.5,
+        });
+
+      try {
+        state.landmarker = await create("GPU");
+        state.delegate = "GPU";
+      } catch (err) {
+        console.warn("GPU delegate unavailable, falling back to CPU:", err);
+        state.landmarker = await create("CPU");
+        state.delegate = "CPU";
+      }
+      return state.landmarker;
+    }
+
+    let lastTimestamp = 0;
+    let lastVideoTime = -1;
+    let lastSeenAt = 0;
+
+    function detect(now) {
+      if (!state.landmarker) return null;
+      if (video.readyState < 2 || video.currentTime === lastVideoTime) return null;
+      lastVideoTime = video.currentTime;
+
+      // MediaPipe requires strictly increasing timestamps.
+      const timestamp = Math.max(Math.round(now), lastTimestamp + 1);
+      lastTimestamp = timestamp;
+
+      try {
+        const res = state.landmarker.detectForVideo(video, timestamp);
+        if (!res?.faceLandmarks?.length) return null;
+        return {
+          lm: res.faceLandmarks[0],
+          blends: res.faceBlendshapes?.[0]?.categories || [],
+        };
+      } catch (err) {
+        console.warn("detectForVideo failed:", err);
+        return null;
+      }
+    }
+
+    /* ------------------------------------------------------------------ *
+     * Render loop
+     * ------------------------------------------------------------------ */
+    let rafId = 0;
+    let lastTickAt = 0;
+    let lastPushAt = 0;
+    let fpsFrames = 0;
+    let fpsStart = performance.now();
+    let visible = true;
+
+    function schedule() {
+      if (state.running && !rafId) rafId = requestAnimationFrame(tick);
+    }
+
+    function setStatus(text, kind) {
+      statusBadge.textContent = text;
+      statusBadge.className = `badge ${kind || ""}`.trim();
+    }
+
+    async function tick() {
+      rafId = 0;
+      if (!state.running) return;
+      if (!visible) return;
+
+      const now = performance.now();
+      const dt = lastTickAt ? Math.min(now - lastTickAt, 120) : 16;
+      lastTickAt = now;
+
+      fpsFrames++;
+      if (now - fpsStart >= 1000) {
+        fpsBadge.textContent = `${Math.round((fpsFrames * 1000) / (now - fpsStart))} FPS`;
+        fpsFrames = 0;
+        fpsStart = now;
+      }
+
+      try {
+        let mode = "live";
+
+        if (state.panic) {
+          mode = "panic";
+        } else if (video.readyState < 2) {
+          mode = "starting";
+        } else {
+          const hit = detect(now);
+          if (hit) {
+            updateTrack(hit.lm, hit.blends, now, dt);
+            lastSeenAt = now;
+          }
+          if (!track.valid) mode = "searching";
+          else if (now - lastSeenAt > FACE_LOST_GRACE_MS) mode = "lost";
+        }
+
+        if (mode === "live") {
+          renderComposite();
+          setStatus(`SAFE • ${(DELAY_MS / 1000).toFixed(1)}s DELAY`, "safe");
+        } else if (mode === "searching") {
+          drawWipe(compCtx, "LOOKING FOR FACE", "Mask arms once a face is tracked");
+          setStatus("SCANNING — SHIELDED", "shield");
+        } else if (mode === "lost") {
+          drawWipe(compCtx, "FACE LOST", "Feed cut — no face detected");
+          setStatus("FACE LOST — SHIELDED", "shield");
+        } else if (mode === "panic") {
+          drawWipe(compCtx, "PANIC LOCK", "Buffered frames wiped");
+          setStatus("PANIC LOCK", "shield");
+        } else {
+          drawWipe(compCtx, "STARTING…", "Waiting for camera");
+          setStatus("STARTING…", "shield");
+        }
+
+        // Every tick feeds the pipeline — including shield frames — so the
+        // buffer never runs dry and the output never has to "catch up".
+        if (lastPushAt === 0 || now - lastPushAt >= MIN_FRAME_INTERVAL_MS) {
+          await pushFrame(now);
+          lastPushAt = now;
+        }
+
+        if (!state.running) return;
+
+        if (mode === "panic") {
+          // Panic bypasses the delay entirely: the wipe is on screen now.
+          // Keep priming the pipeline, but drop expired frames so the buffer
+          // cannot grow without bound while the lock is on.
+          drain(now, false);
+          drawWipe(outCtx, "PANIC LOCK", "Buffered frames wiped");
+        } else if (!present(now)) {
+          const pct = Math.round(bufferProgress(now) * 100);
+          drawWipe(outCtx, "BUFFERING", `${pct}% — anti-leak delay`);
+        }
+      } catch (err) {
+        console.error("frame loop error:", err);
+        showBanner(`Render error: ${err.message || err}`, true);
+        stop();
+        return;
+      }
+
+      schedule();
+    }
+
+    /* ------------------------------------------------------------------ *
+     * Native bridge plumbing
+     * ------------------------------------------------------------------ */
+    async function refreshNativeStatus() {
+      if (!isNative || !Pip) return null;
+      try {
+        const status = await Pip.getStatus();
+        sdkInt = status.sdkInt || 0;
+        return status;
+      } catch (err) {
+        console.warn("getStatus failed:", err);
+        return null;
+      }
+    }
+
+    async function ensureNativePermissions() {
+      if (!isNative || !Pip) return;
+      const status = await refreshNativeStatus();
+      if (!status) return;
+
+      if (!status.cameraPermission) {
+        const result = await Pip.requestPermissions({ permissions: ["camera"] });
+        if (result?.camera !== "granted") {
+          throw new Error(
+            "Camera and microphone access was denied. Enable them in Settings › Apps › StreamMask › Permissions, then start again."
+          );
+        }
+      }
+
+      if (sdkInt >= 33 && status.notificationPermission === false) {
+        // Optional: only affects whether the foreground-service notification is visible.
+        try {
+          await Pip.requestPermissions({ permissions: ["notifications"] });
+        } catch (err) {
+          console.warn("notification permission not granted:", err);
+        }
+      }
+    }
+
+    function armAutoPip() {
+      if (!isNative || !Pip) return;
+      Pip.armAutoPip({ aspectWidth: 9, aspectHeight: 16 }).catch((err) =>
+        console.warn("armAutoPip failed:", err)
+      );
+    }
+
+    /* ------------------------------------------------------------------ *
+     * Camera lifecycle
+     * ------------------------------------------------------------------ */
+    async function openCamera() {
+      const attempts = [
+        {
+          video: { facingMode: "user", width: { ideal: 720 }, height: { ideal: 1280 }, frameRate: { ideal: 30 } },
+          audio: false,
+        },
+        { video: { facingMode: "user" }, audio: false },
+      ];
+
+      let lastErr = null;
+      for (const constraints of attempts) {
+        try {
+          state.stream = await navigator.mediaDevices.getUserMedia(constraints);
+          break;
+        } catch (err) {
+          lastErr = err;
+        }
+      }
+      if (!state.stream) throw lastErr || new Error("No camera available");
+
+      video.srcObject = state.stream;
+      await video.play().catch(() => {});
+    }
+
+    function stopStream() {
+      state.stream?.getTracks().forEach((t) => t.stop());
+      state.stream = null;
+      video.srcObject = null;
+    }
+
+    async function start() {
+      if (state.running || state.starting) return;
+      state.starting = true;
+      btnStart.disabled = true;
+      hideBanner();
+
+      try {
+        if (typeof createImageBitmap !== "function") {
+          throw new Error("This WebView is too old for the anti-leak buffer (createImageBitmap missing).");
+        }
+
+        setStatus("REQUESTING ACCESS…", "shield");
+        await ensureNativePermissions();
+
+        setStatus("LOADING AI…", "shield");
+        const modelPromise = initLandmarker().catch((err) => {
+          throw new Error(`AI model failed to load: ${err.message || err}`);
+        });
+        const camPromise = openCamera().catch((err) => {
+          const name = err?.name || "";
+          if (name === "NotAllowedError") throw new Error("Camera permission was denied by the system.");
+          if (name === "NotFoundError") throw new Error("No camera was found on this device.");
+          if (name === "NotReadableError") throw new Error("The camera is already in use by another app.");
+          throw new Error(`Camera error: ${err?.message || err}`);
+        });
+        await Promise.all([modelPromise, camPromise]);
+
+        if (isNative && Pip) {
+          try {
+            await Pip.startForeground();
+          } catch (err) {
+            console.warn("startForeground failed:", err);
+          }
+        }
+
+        // Fresh pipeline: nothing from a previous session may leak through.
+        purgeBuffer();
+        track.valid = false;
+        lastVideoTime = -1;
+        lastTimestamp = 0;
+        lastSeenAt = 0;
+        lastTickAt = 0;
+        lastPushAt = 0;
+        state.panic = false;
+        btnPanic.classList.remove("on");
+        btnPanic.textContent = "PANIC SHIELD (INSTANT CUT)";
+
+        state.running = true;
+        btnStart.textContent = "Stop Cam";
+        btnStart.classList.add("stop");
+        setStatus("BUFFERING", "shield");
+
+        armAutoPip();
+        schedule();
+      } catch (err) {
+        console.error(err);
+        showBanner(err.message || String(err), true);
+        setStatus("ERROR", "shield");
+        drawWipe(outCtx, "CANNOT START", "See message below");
+        stopStream();
+        state.running = false;
+      } finally {
+        state.starting = false;
+        btnStart.disabled = false;
+      }
+    }
+
+    function stop() {
+      state.running = false;
+      if (rafId) {
+        cancelAnimationFrame(rafId);
+        rafId = 0;
+      }
+      stopStream();
+      purgeBuffer();
+      lastPushAt = 0;
+      track.valid = false;
+      fpsBadge.textContent = "0 FPS";
+
+      btnStart.textContent = "Start Cam";
+      btnStart.classList.remove("stop");
+      setStatus("STOPPED", "");
+      drawWipe(outCtx, "STOPPED", "Tap Start Cam to resume");
+
+      if (isNative && Pip) Pip.stopForeground().catch(() => {});
+    }
+
+    /* ------------------------------------------------------------------ *
+     * UI
+     * ------------------------------------------------------------------ */
+    let bannerTimer = 0;
+    function showBanner(message, isError = false) {
+      banner.textContent = message;
+      banner.className = isError ? "error" : "";
+      banner.hidden = false;
+      clearTimeout(bannerTimer);
+      bannerTimer = setTimeout(hideBanner, 8000);
+    }
+    function hideBanner() {
+      banner.hidden = true;
+    }
+
+    const settings = {
+      load() {
+        try {
+          const saved = JSON.parse(localStorage.getItem("streammask:settings") || "{}");
+          if (saved.mode === "avatar" || saved.mode === "mask") state.mode = saved.mode;
+          if (typeof saved.chroma === "boolean") state.chroma = saved.chroma;
+          if (typeof saved.blur === "boolean") state.blur = saved.blur;
+        } catch {
+          /* ignore corrupt settings */
+        }
+      },
+      save() {
+        try {
+          localStorage.setItem(
+            "streammask:settings",
+            JSON.stringify({ mode: state.mode, chroma: state.chroma, blur: state.blur })
+          );
+        } catch {
+          /* storage may be unavailable in private mode */
+        }
+      },
+    };
+
+    function syncButtons() {
+      btnMode.textContent = `Mode: ${state.mode === "avatar" ? "Avatar" : "AR Mask"}`;
+      btnChroma.textContent = `BG: ${state.chroma ? "Green" : "Dark"}`;
+      btnBlur.textContent = `Blur: ${state.blur ? "On" : "Off"}`;
+    }
+
+    btnStart.addEventListener("click", () => (state.running ? stop() : start()));
+
+    btnMode.addEventListener("click", () => {
+      state.mode = state.mode === "avatar" ? "mask" : "avatar";
+      syncButtons();
+      settings.save();
+    });
+
+    btnChroma.addEventListener("click", () => {
+      state.chroma = !state.chroma;
+      syncButtons();
+      settings.save();
+    });
+
+    btnBlur.addEventListener("click", () => {
+      state.blur = !state.blur;
+      syncButtons();
+      settings.save();
+    });
+
+    btnPanic.addEventListener("click", () => {
+      state.panic = !state.panic;
+      btnPanic.classList.toggle("on", state.panic);
+      btnPanic.textContent = state.panic ? "UNLOCK SHIELD" : "PANIC SHIELD (INSTANT CUT)";
+      if (state.panic) {
+        // Hard cut: drop everything buffered right now.
+        purgeBuffer();
+        drawWipe(outCtx, "PANIC LOCK", "Buffered frames wiped");
+        setStatus("PANIC LOCK", "shield");
+      }
+    });
+
+    $("avatarUpload").addEventListener("change", (event) => {
+      const file = event.target.files?.[0];
+      if (!file) return;
+      const img = new Image();
+      img.onload = () => {
+        state.customImg = img;
+        showBanner(`Loaded avatar: ${file.name}`);
+      };
+      img.onerror = () => showBanner("That image could not be decoded.", true);
+      img.src = URL.createObjectURL(file);
+      event.target.value = "";
+    });
+
+    btnPip.addEventListener("click", async () => {
+      if (!isNative || !Pip) {
+        showBanner("Native Picture-in-Picture only works in the installed Android app.");
+        return;
+      }
+      if (!state.running) {
+        showBanner("Start the camera before entering Picture-in-Picture.");
+        return;
+      }
+      try {
+        await Pip.enterPip({ aspectWidth: 9, aspectHeight: 16 });
+      } catch (err) {
+        showBanner(err.message || "Could not enter Picture-in-Picture.", true);
+      }
+    });
+
+    // Native PiP notifications (sent by MainActivity) beat the resize guess.
+    window.addEventListener("streammask:pipchange", (event) => {
+      const active = !!event.detail?.active;
+      document.body.classList.toggle("pip-active", active);
+      if (active) hideBanner();
+      else if (state.running) armAutoPip();
+    });
+
+    // Fallback for platforms without the native event.
+    window.addEventListener("resize", () => {
+      if (window.innerWidth < 340 || window.innerHeight < 420) {
+        document.body.classList.add("pip-active");
+      } else {
+        document.body.classList.remove("pip-active");
+      }
+    });
+
+    document.addEventListener("visibilitychange", () => {
+      visible = document.visibilityState === "visible";
+      if (visible) {
+        // Force a fresh detection timestamp after the WebView was suspended.
+        lastVideoTime = -1;
+        lastTickAt = 0;
+        if (state.running) {
+          if (buffer.length > 0) purgeBuffer(); // stale frames are useless now
+          lastSeenAt = 0;
+          schedule();
+        }
+      }
+    });
+
+    window.addEventListener("pagehide", () => {
+      if (state.running) stop();
+    });
+
+    /* ------------------------------------------------------------------ *
+     * Boot
+     * ------------------------------------------------------------------ */
+    settings.load();
+    syncButtons();
+    drawWipe(outCtx, "TAP START CAM", "AI mask • 1.5s anti-leak buffer");
+    setStatus("IDLE", "");
+
+    if (isNative && Pip) {
+      refreshNativeStatus().then((status) => {
+        if (status && status.pipSupported === false) {
+          btnPip.disabled = true;
+          btnPip.textContent = "PiP Unavailable";
+        }
+      });
+    }
+
+    // Expose a small handle for debugging from Chrome devtools / logcat.
+    window.StreamMask = {
+      state,
+      start,
+      stop,
+      get bufferFrames() {
+        return buffer.length;
+      },
+      get bufferScale() {
+        return bufferScale;
+      },
+      get delegate() {
+        return state.delegate;
+      },
+    };
+  </script>
+</body>
+</html>
