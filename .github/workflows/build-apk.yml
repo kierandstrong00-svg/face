@@ -65,7 +65,27 @@ jobs:
         run: npx playwright install --with-deps chromium
 
       - name: Run browser tests
-        run: npm run e2e
+        shell: bash
+        run: |
+          set -o pipefail
+          npm run e2e 2>&1 | tee e2e.log
+
+      # CI logs are not always reachable, so surface the failure as annotations.
+      - name: Summarise browser test failure
+        if: failure()
+        shell: bash
+        run: |
+          node -e '
+            const fs = require("fs");
+            let text = "";
+            try { text = fs.readFileSync("e2e.log", "utf8"); } catch { process.exit(0); }
+            const start = text.search(/\b1\) /);
+            const excerpt = start >= 0 ? text.slice(start, start + 4000) : text.slice(-4000);
+            for (const line of excerpt.split(/\r?\n/).slice(0, 30)) {
+              const clean = line.trimEnd().slice(0, 300);
+              if (clean.trim()) console.log(`::error::${clean}`);
+            }
+          '
 
       - name: Upload Playwright report
         if: failure()
