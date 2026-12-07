@@ -1,0 +1,8 @@
+{
+  "appId": "com.streammask.app",
+  "appName": "StreamMask",
+  "webDir": "www",
+  "server": {
+    "androidScheme": "https"
+  }
+}
