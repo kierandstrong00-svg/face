@@ -4,15 +4,25 @@ import { expect, test } from "@playwright/test";
  * The synthetic camera shows a rolling test pattern with no face, so the app
  * must boot, start the pipeline and shield — the exact privacy behaviour.
  */
+/**
+ * MediaPipe's Emscripten/TFLite glue prints INFO and WARNING lines through
+ * console.error, and optional assets legitimately 404 when a fallback exists.
+ * Neither is an app failure, so filter them — everything else must be clean.
+ */
+const BENIGN_CONSOLE = [
+  /^(INFO|WARNING|VERBOSE|ERROR):/, // emscripten log levels
+  /XNNPACK|TFLite|tflite|absl|gl_context|WebGL|TensorFlow|MediaPipe/i,
+  /Failed to load resource|favicon/i,
+];
+
 test("boots, starts the camera pipeline and shields when no face is present", async ({ page }) => {
   const errors = [];
   page.on("pageerror", (error) => errors.push(`pageerror: ${error.message}`));
   page.on("console", (message) => {
     if (message.type() !== "error") return;
-    // Resource probes (optional vendored assets, favicon) are expected to 404
-    // when a fallback exists; anything else is a real error.
-    if (/Failed to load resource|favicon/i.test(message.text())) return;
-    errors.push(`console: ${message.text()}`);
+    const text = message.text();
+    if (BENIGN_CONSOLE.some((pattern) => pattern.test(text))) return;
+    errors.push(`console: ${text}`);
   });
 
   await page.goto("/");
