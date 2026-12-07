@@ -11,3 +11,10 @@ android/
 .env
 .idea/
 .vscode/
+
+# Vendored MediaPipe runtime + models (built by npm run vendor, bundled into the APK)
+www/vendor/
+
+# Playwright
+playwright-report/
+test-results/

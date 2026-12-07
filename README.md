@@ -6,118 +6,125 @@ camera feed is masked on the phone (MediaPipe Face Landmarker), delayed by a
 **Picture-in-Picture** window while you use other apps.
 
 ```
-┌──────────────────────────────┐
-│  Camera → Face Landmarker    │
-│         → mask / avatar      │
-│         → 1.5 s delay ring   │  ← nothing reaches the screen until it is 1.5 s old
-│         → screen / PiP       │
-└──────────────────────────────┘
+┌──────────────────────────────────────────────┐
+│  Camera → Face Landmarker (478 pts)          │
+│         → avatar / AR mask                   │
+│         → optional person segmentation       │
+│         → 1.5 s delay ring buffer            │  ← nothing on screen is younger than 1.5 s
+│         → canvas / PiP window                │
+└──────────────────────────────────────────────┘
 ```
+
+Everything runs on the device. The runtime and models are **bundled into the APK**,
+so the app works with no network at all.
 
 ## Quick build (GitHub Actions)
 
-1. Push this repository to GitHub (any branch named `main`, or trigger the
-   workflow manually from the **Actions** tab).
-2. Wait ~3–4 minutes for **Build StreamMask APK** to finish.
-3. Download the `StreamMask-debug-apk` artifact, unzip it on the phone and
-   install `app-debug.apk` (you will need to allow "install unknown apps").
-4. Long-press the **StreamMask** icon → **App info** → **Battery** →
-   **Unrestricted**, and allow notifications, so Android does not throttle the
-   PiP window.
+1. Push this repository to GitHub (branch `main`), or open a PR / run the workflow
+   manually from the **Actions** tab.
+2. Wait ~4 minutes for **Build StreamMask APK** to go green.
+3. Download the `StreamMask-debug-apk` artifact, unzip it on the phone and install
+   `app-debug.apk` (you will need to allow "install unknown apps").
+4. Long-press the **StreamMask** icon → **App info** → **Battery** → **Unrestricted**,
+   and allow notifications, so Android does not throttle the PiP window.
 
-The workflow runs:
+CI runs three jobs: `quality` (lint, format, 32 unit/app tests), `e2e` (real
+Chromium with a synthetic camera) and `build-apk` (Capacitor + Gradle). CodeQL and
+Dependabot run alongside.
 
-```
-npm ci
-npx cap add android      # generate the native project from @capacitor/android
-npx cap sync android     # copy www/ into the APK assets
-bash android-patches/apply.sh   # apply the native PiP + foreground-service code
-cd android && ./gradlew assembleDebug
-```
+## Features
+
+- **Avatar or AR mask** — a vector avatar driven by head pose, blinks and jaw, or
+  your own PNG (it bounces with your jaw).
+- **AI background blur** — the selfie segmentation model cuts you out and composites
+  you over a blurred backdrop, virtual-background style. Falls back to whole-frame
+  blur if the model is unavailable.
+- **Chroma key** — every background, including the privacy shield, can be flat green.
+- **Picture-in-Picture** — 9:16 PiP with auto-enter armed on Android 12+, so swiping
+  home keeps the preview alive instead of killing it.
+- **Panic shield** — wipes the buffer and cuts instantly, bypassing the delay.
+- **Foreground service** — persistent notification, permission-aware on Android 14.
 
 ## Repository layout
 
-| Path | What it is |
-| --- | --- |
-| `www/index.html` | The whole app: camera pipeline, MediaPipe, avatar renderer, 1.5 s buffer, UI. |
-| `www/manifest.json`, `www/icon-*.png` | PWA metadata (used by "Add to Home Screen"). |
-| `capacitor.config.json` | Capacitor app id (`com.streammask.app`), name, web dir. |
-| `android-patches/` | Native Android sources copied over the generated project by `apply.sh`. |
-| `android-patches/AndroidManifest.xml` | Permissions, PiP-enabled activity, foreground service, FileProvider. |
-| `android-patches/MainActivity.java` | Registers the plugin, keep-screen-on, forwards PiP state to JS. |
-| `android-patches/PipPlugin.java` | Bridge: permissions, `enterPip`, `armAutoPip`, foreground service, `getStatus`. |
-| `android-patches/CameraForegroundService.java` | Persistent notification so the camera session survives PiP/backgrounding. |
-| `android-patches/res/` | Status-bar icon, launcher icons (all densities), adaptive-icon background. |
-| `scripts/serve.mjs` | Dependency-free static server for local web development. |
+| Path                           | What it is                                                    |
+| ------------------------------ | ------------------------------------------------------------- |
+| `www/index.html`               | Markup and styles only; imports `www/src/main.js`.            |
+| `www/src/config.js`            | Resolution, delays, model URLs, palette.                      |
+| `www/src/buffer.js`            | `FrameDelayBuffer` — the 1.5 s anti-leak pipeline.            |
+| `www/src/tracker.js`           | Landmark → smoothed pose (mirroring, roll, blinks, jaw).      |
+| `www/src/renderer.js`          | Composites camera/avatar/mask; paints the wipes.              |
+| `www/src/vision.js`            | MediaPipe loading: vendored first, CDN fallback, GPU→CPU.     |
+| `www/src/native.js`            | Capacitor plugin wrapper (PiP, permissions, service).         |
+| `www/src/main.js`              | App wiring, UI state machine, frame loop.                     |
+| `test/`                        | `node:test` suites + DOM/canvas fakes.                        |
+| `e2e/`                         | Playwright spec driving the real app in Chromium.             |
+| `scripts/serve.mjs`            | Dependency-free static server.                                |
+| `scripts/vendor-mediapipe.mjs` | Bundles runtime + models into `www/vendor/`.                  |
+| `android-patches/`             | Native manifest, Java sources, icons — applied by `apply.sh`. |
 
-`android/` is intentionally **not** committed: it is generated by
-`npx cap add android` and re-patched on every build, so the native changes have
-exactly one home (`android-patches/`).
+`android/` is generated by `npx cap add android` and gitignored; native changes live
+in exactly one place (`android-patches/`).
 
 ## Local development
 
 ```bash
 npm install
 npm run serve          # http://localhost:4173
+npm test               # 32 unit + app-shell tests, no browser needed
+npm run lint
+npm run format:check
+npm run vendor         # bundle MediaPipe for offline testing
+npm run e2e            # Playwright; npx playwright install chromium once
 ```
 
-Camera access requires a secure context — `localhost` counts, a plain `http://`
-LAN IP does not. The MediaPipe WASM bundle and face-landmarker model are fetched
-from CDNs on start-up, so the first run needs a network connection.
+Camera access needs a secure context — `localhost` counts, a plain `http://` LAN IP
+does not. Without `npm run vendor` the app fetches MediaPipe from the CDN; with it,
+nothing leaves the device except the app's own bundle.
 
-Native features (PiP, foreground service, runtime permissions) only exist in the
-installed APK. In a desktop browser the app runs the full mask pipeline and PiP
-shows a message instead.
+## How the privacy guarantee works
 
-## How the app behaves
-
-* **Start Cam** asks for camera/microphone permission through the native plugin,
-  loads the Face Landmarker (GPU, falling back to CPU) and opens the front camera.
-* **Mode: Avatar** replaces the whole scene with the mask; **Mode: AR Mask**
-  keeps the (mirrored) camera behind the mask; **Blur** blurs that background.
-* **Upload PNG** uses your own image as the avatar (it bounces with your jaw).
-* **BG: Green** swaps every background — including the shield — for chroma key green.
-* **PiP Overlay** enters Picture-in-Picture (9:16). Android 12+ also auto-enters
-  PiP when you swipe home, because the app arms `setAutoEnterEnabled`.
-* **PANIC SHIELD** wipes the buffer and shows a hard cut immediately.
-
-Privacy behaviour:
-
-* Everything shown on screen comes out of the 1.5 s ring buffer, so a frame can
-  never appear before it is 1.5 s old.
-* If the face is lost for more than 400 ms, shield frames are pushed into the
-  pipeline instead of camera frames — the cut therefore also arrives delayed,
-  with no way to rewind to live.
-* Panic purges the buffer and bypasses the delay, then keeps the pipeline primed
-  with shield frames.
-* Each frame carries a small `AI AVATAR` watermark.
+- Every frame drawn to the visible canvas comes out of the ring buffer and is at
+  least 1.5 s old.
+- Frames are stored as GPU `ImageBitmap`s and drained by wall-clock time, so the
+  delay stays 1.5 s whether the camera runs at 15 or 60 fps.
+- If the face is lost for more than 400 ms, shield frames are fed into the pipeline
+  instead of camera frames — so the cut is delayed too, and there is no "catch up"
+  that could replay live frames.
+- **Panic** purges the buffer and draws the shield immediately, then keeps priming the
+  pipeline so unlocking resumes without a stall.
+- Buffered frames are explicitly closed; the test suite asserts
+  `created === closed + buffered`, i.e. no leak.
 
 ## Performance notes
 
-A 720×1280 RGBA frame is ~3.7 MB; holding 45 of them would be ~166 MB and get the
-app killed on mid-range phones. The buffer therefore stores GPU-backed
-`ImageBitmap`s and is downscaled on devices with less RAM (`navigator.deviceMemory`
-→ 1.0× / 0.7× / 0.5×). Only the buffered copy is scaled; the live composite stays
-720×1280. `window.StreamMask` in devtools exposes `bufferFrames`, `bufferScale`
-and `delegate` for tuning.
-
-MediaPipe's GPU delegate costs ~5–15 ms/frame on a modern phone. If you see
-sub-20 FPS, the app is likely on the CPU delegate.
+- A 720×1280 RGBA frame is ~3.7 MB; 45 of them would be ~166 MB. The buffer is
+  downscaled on low-memory devices (`navigator.deviceMemory` → 1.0× / 0.7× / 0.5×) and
+  capped at 30 fps. Only the buffered copy is scaled.
+- MediaPipe's GPU delegate costs ~5–15 ms per frame; segmentation adds ~30–70 ms, so
+  it refreshes at **10 fps** and the mask is reused in between.
+- `window.StreamMask` exposes `bufferFrames`, `bufferScale` and `delegate` for tuning
+  from devtools or logcat.
 
 ## Requirements
 
-* Android 8.0+ (Picture-in-Picture); the camera pipeline itself needs WebView 90+.
-* JDK 17 and Android SDK 34 for local builds (CI provides both).
-* Internet on first start (CDN-hosted WASM + model).
+- Android 8.0+ (Picture-in-Picture); WebView 90+ for the pipeline.
+- JDK 17 + Android SDK 34 for local builds (CI provides both).
+- Node 22 for the tooling.
 
 ## Limitations
 
-* This is an on-screen overlay/masking app. Android does not let an ordinary app
-  publish a virtual camera device, so other apps (Zoom, Instagram, …) cannot
-  capture the masked video directly — they would capture the screen/PiP window
-  only via a screen-recording source.
-* The model and WASM runtime are loaded from a CDN. For an offline build, vendor
-  `@mediapipe/tasks-vision` and the `.task` model into `www/` and point
-  `WASM_URL`/`MODEL_URL` at those local paths.
-* Debug builds are signed with the debug keystore; for distribution, add a
-  release keystore and `assembleRelease`.
+- This masks what is **on screen**. Android does not let an ordinary app publish a
+  virtual camera, so Zoom/Meet/Instagram cannot capture the masked video directly —
+  only a screen-capture source would see it.
+- The APK bundles ~19 MB of WASM plus ~4 MB of models. MediaPipe is pinned to 0.10.14
+  for that reason; see [CREDITS.md](CREDITS.md) for the size comparison with 1.x.
+- Debug builds use the Android debug keystore. For distribution add a release keystore
+  and `assembleRelease`.
+
+## Licence and credits
+
+MIT — see [LICENSE](LICENSE). Third-party components, their licences, and the
+open-source projects whose ideas shaped this one are listed in
+[CREDITS.md](CREDITS.md). MediaPipe is Apache-2.0; its licence and notices travel with
+the vendored runtime.

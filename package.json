@@ -1,19 +1,33 @@
 {
   "name": "streammask",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "private": true,
   "description": "On-device AI face mask and avatar camera with a 1.5s anti-leak frame buffer and native Android Picture-in-Picture support.",
+  "license": "MIT",
+  "type": "module",
   "scripts": {
     "serve": "node scripts/serve.mjs",
+    "test": "node --test test/*.test.js",
+    "lint": "eslint .",
+    "lint:fix": "eslint . --fix",
+    "format": "prettier --write .",
+    "format:check": "prettier --check .",
+    "vendor": "node scripts/vendor-mediapipe.mjs",
+    "e2e": "playwright test",
     "add:android": "cap add android",
     "sync": "cap sync android",
-    "open:android": "cap open android"
+    "open:android": "cap open android",
+    "verify": "npm run lint && npm run format:check && npm test"
   },
   "dependencies": {
     "@capacitor/android": "^6.2.0",
     "@capacitor/core": "^6.2.0"
   },
   "devDependencies": {
-    "@capacitor/cli": "^6.2.0"
+    "@capacitor/cli": "^6.2.0",
+    "@mediapipe/tasks-vision": "0.10.14",
+    "@playwright/test": "^1.65.2",
+    "eslint": "^10.16.0",
+    "prettier": "^3.10.2"
   }
 }

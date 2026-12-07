@@ -1,0 +1,7 @@
+node_modules/
+android/
+www/vendor/
+package-lock.json
+android-patches/
+test-results/
+playwright-report/
