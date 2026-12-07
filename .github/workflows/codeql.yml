@@ -1,9 +1,11 @@
 name: CodeQL
 
+# Code scanning requires GitHub Advanced Security on private repositories, so
+# this runs on demand / weekly instead of blocking every PR. Once code scanning
+# is enabled in Settings → Code security, add the push/pull_request triggers
+# back and drop continue-on-error.
 on:
-  push:
-    branches: [main, master]
-  pull_request:
+  workflow_dispatch:
   schedule:
     - cron: "27 4 * * 1"
 
@@ -16,6 +18,7 @@ jobs:
     name: Analyze JavaScript
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    continue-on-error: true
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7

@@ -20,6 +20,13 @@ few days.
 - **Debug builds** use the Android debug keystore. Anything you intend to distribute
   needs its own release keystore and `assembleRelease`.
 
+## Static analysis
+
+`npm run lint` (ESLint) runs on every PR. CodeQL is configured in
+`.github/workflows/codeql.yml` but only runs on demand/weekly: code scanning needs
+GitHub Advanced Security on private repositories. Enable it under
+**Settings → Code security**, then add the `push`/`pull_request` triggers back.
+
 ## Supported versions
 
 `main` only; this is an app, not a library.
