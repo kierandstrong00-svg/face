@@ -2,7 +2,7 @@ name: Build StreamMask APK
 
 on:
   push:
-    branches: [ main, master ]
+    branches: [main, master]
   pull_request:
   workflow_dispatch:
 
@@ -10,12 +10,14 @@ concurrency:
   group: build-apk-${{ github.ref }}
   cancel-in-progress: true
 
-jobs:
-  build-apk:
-    name: Assemble debug APK
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
+permissions:
+  contents: read
 
+jobs:
+  quality:
+    name: Lint, format & unit tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
@@ -23,17 +25,105 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v7
         with:
-          node-version: '20'
+          node-version: "22"
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Lint
+        run: npm run lint
+
+      - name: Check formatting
+        run: npm run format:check
+
+      - name: Unit tests
+        run: npm test
+
+  e2e:
+    name: Browser end-to-end
+    needs: quality
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Vendor MediaPipe runtime and models
+        run: npm run vendor
+
+      - name: Install Chromium
+        run: npx playwright install --with-deps chromium
+
+      - name: Run browser tests
+        shell: bash
+        run: |
+          set -o pipefail
+          npm run e2e 2>&1 | tee e2e.log
+
+      # CI logs are not always reachable, so surface the failure as annotations.
+      - name: Summarise browser test failure
+        if: failure()
+        shell: bash
+        run: |
+          node -e '
+            const fs = require("fs");
+            let text = "";
+            try { text = fs.readFileSync("e2e.log", "utf8"); } catch { process.exit(0); }
+            const start = text.search(/\b1\) /);
+            const excerpt = start >= 0 ? text.slice(start, start + 4000) : text.slice(-4000);
+            for (const line of excerpt.split(/\r?\n/).slice(0, 30)) {
+              const clean = line.trimEnd().slice(0, 300);
+              if (clean.trim()) console.log(`::error::${clean}`);
+            }
+          '
+
+      - name: Upload Playwright report
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: playwright-report
+          path: |
+            playwright-report/
+            test-results/
+          if-no-files-found: ignore
+          retention-days: 7
+
+  build-apk:
+    name: Assemble debug APK
+    needs: quality
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: "22"
           cache: npm
 
       - name: Setup Java 17
         uses: actions/setup-java@v6
         with:
           distribution: temurin
-          java-version: '17'
+          java-version: "17"
 
       - name: Install dependencies
         run: npm ci
+
+      - name: Vendor MediaPipe (offline runtime + models)
+        run: npm run vendor
 
       - name: Generate Android platform
         run: |
