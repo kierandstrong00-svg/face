@@ -20,7 +20,7 @@
     "verify": "npm run lint && npm run format:check && npm test"
   },
   "dependencies": {
-    "@capacitor/android": "^6.2.0",
+    "@capacitor/android": "^9.2.0",
     "@capacitor/core": "^6.2.0"
   },
   "devDependencies": {
